@@ -152,6 +152,7 @@ fn parse_link(link: &str) -> Option<Job> {
         return None;
     }
     let year = match year.as_str() {
+        "2026" => "2026",
         "2021" => "2021",
         "2020" => "2020",
         "2018" => "2018",
@@ -461,7 +462,7 @@ fn focus_game_window(pid: u32) {
 fn launch_client(job: &Job, exe: &Path) {
     set_status("Starting Okakii ...");
     let year_flag = match job.year {
-        "2021" | "2020" | "2018" => format!("&{}=true", job.year),
+        "2026" | "2021" | "2020" | "2018" => format!("&{}=true", job.year),
         _ => String::new(),
     };
     let join = format!("{BASE_URL}/game/PlaceLauncher.ashx?placeid={}&ticket={}{year_flag}", job.place, job.ticket);
