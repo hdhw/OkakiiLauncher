@@ -27,7 +27,7 @@ const BASE_URL: &str = "https://www.okakii.lol";
 const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 11;
+const LAUNCHER_VERSION: i32 = 12;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
