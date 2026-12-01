@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 15;
+const LAUNCHER_VERSION: i32 = 16;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -650,10 +650,16 @@ fn launch_client(job: &Job, exe: &Path) {
         _ => String::new(),
     };
     let join = format!("{BASE_URL}/game/PlaceLauncher.ashx?placeid={}&ticket={}{year_flag}", job.place, job.ticket);
-    // --play is what makes the client act on -j. Without it the 2026 shell authenticates,
-    // loads its home screen (the log says APP_READY ... Home) and never fetches the join
-    // script, so the player sits in the app instead of the game.
-    let args = format!("--play -a \"{BASE_URL}/Login/Negotiate.ashx\" -j \"{join}\" -t \"{}\"", job.ticket);
+    // The 0.712 client only enters the join flow when it is handed a deep link; passing
+    // -a/-j/-t alone leaves it authenticating and rendering its Home screen, and it never
+    // asks for the join script. The full argument set below is the one the binary itself
+    // documents (see the placelauncherurl/-b/--rloc/--gloc/--deeplink format string), and
+    // --deeplink roblox://experiences/start?placeid=... is what makes Play work.
+    let launchtime = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let args = format!(
+        "-t \"{}\" --launchtime={} -j \"{join}\" -b 1795828549420021 --rloc en_us --gloc en_us --deeplink \"roblox://experiences/start?placeid={}&launchtime={}\" -a \"{BASE_URL}/Login/Negotiate.ashx\"",
+        job.ticket, launchtime, job.place, launchtime
+    );
     let client_dir = exe.parent().unwrap_or(Path::new("."));
 
     // The C++ prefetch URL is a literal apis.roblox.com that the engine's BaseUrl rewrite
