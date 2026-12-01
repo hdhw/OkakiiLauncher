@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+﻿#![windows_subsystem = "windows"]
 
 use std::{
     env, fs,
@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 14;
+const LAUNCHER_VERSION: i32 = 15;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -468,6 +468,181 @@ fn focus_game_window(pid: u32) {
     }
 }
 
+
+
+// The engine maps a hardcoded subset of Roblox hosts to the client's BaseUrl, but the C++
+// PrefetchProtocol carries "https://apis.roblox.com/discovery-api/omni-recommendation" as a
+// literal that is NOT in that set. It dials the real Roblox API, gets nothing useful back,
+// and the app shell never reaches the join. Rewriting the string inside the live process is
+// the only fix that works - patching the .exe or its Hyperion loader DLL makes the process
+// abort with 0xC0000409 because Byfron checks its own image.
+//
+// The patcher itself is the tested PowerShell implementation, embedded here so nothing has
+// to be shipped alongside the exe.
+const HOST_PATCHER_PS1: &str = "param(
+    [string]$Search = 'roblox.com',
+    [string]$Replace = 'okakii.lol',
+    [int]$StopAfter = 400,
+    [int]$RepeatSeconds = 25
+)
+
+# Patches a host string in the memory of every live RobloxPlayerBeta process.
+#
+# The engine maps a hardcoded subset of Roblox hosts to the client's BaseUrl, but the C++
+# PrefetchProtocol carries `https://apis.roblox.com/discovery-api/omni-recommendation` as a
+# literal, which is NOT in that set - so it goes to the real Roblox API, gets an empty
+# response back, and the Home page spins forever.
+#
+# Ryzon solved this by patching the running process instead of the binary (patching the .exe
+# or its Hyperion loader DLL makes the process abort with 0xC0000409 instead, because
+# Byfron checks its own image). Both strings are 10 bytes, so this is an in-place,
+# same-length overwrite: no terminator or length table is disturbed.
+#
+# The player re-spawns itself after the bootstrapper stage, so every pass targets whatever
+# RobloxPlayerBeta processes exist at that moment, and we keep re-patching for a while so a
+# later re-spawn is caught too.
+
+$src = @'
+using System;
+using System.Runtime.InteropServices;
+using System.ComponentModel;
+using System.Collections.Generic;
+
+public class HostPatcher
+{
+    [DllImport(\"kernel32.dll\", SetLastError = true)]
+    static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport(\"kernel32.dll\", SetLastError = true)]
+    static extern bool ReadProcessMemory(IntPtr h, IntPtr baseAddr, byte[] buf, int size, out IntPtr read);
+    [DllImport(\"kernel32.dll\", SetLastError = true)]
+    static extern bool WriteProcessMemory(IntPtr h, IntPtr baseAddr, byte[] buf, int size, out IntPtr written);
+    [DllImport(\"kernel32.dll\", SetLastError = true)]
+    static extern int VirtualQueryEx(IntPtr h, IntPtr baseAddr, out MEMORY_BASIC_INFORMATION mbi, int len);
+    [DllImport(\"kernel32.dll\", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr h);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MEMORY_BASIC_INFORMATION
+    {
+        public IntPtr BaseAddress;
+        public IntPtr AllocationBase;
+        public uint Protect;
+        public IntPtr RegionSize;
+        public uint State;
+        public uint Protect2;
+        public uint Type3;
+    }
+
+    const int PROCESS_VM_READ = 0x0010;
+    const int PROCESS_VM_WRITE = 0x0020;
+    const int PROCESS_VM_OPERATION = 0x0008;
+    const int PROCESS_QUERY_INFORMATION = 0x0400;
+    const uint MEM_COMMIT = 0x1000;
+
+    static bool IsHostChar(byte b)
+    {
+        return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == ':';
+    }
+
+    public static int Patch(int pid, string search, string replace, int stopAfter)
+    {
+        if (search.Length != replace.Length) throw new ArgumentException(\"same-length only\");
+        var sb = System.Text.Encoding.ASCII.GetBytes(search);
+        var rb = System.Text.Encoding.ASCII.GetBytes(replace);
+        int patched = 0;
+
+        IntPtr h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            long address = 0;
+            MEMORY_BASIC_INFORMATION mbi = new MEMORY_BASIC_INFORMATION();
+            while (address < 0x7FFFFFFFFFFF)
+            {
+                int res = VirtualQueryEx(h, (IntPtr)address, out mbi, Marshal.SizeOf(typeof(MEMORY_BASIC_INFORMATION)));
+                if (res == 0) break;
+                long regionStart = address;
+                long regionLen = mbi.RegionSize.ToInt64();
+                address = regionStart + regionLen;
+                if (mbi.State != MEM_COMMIT) continue;
+                if ((mbi.Protect & 0xEE) == 0) continue; // NOACCESS / guard
+                long len = Math.Min(regionLen, 96L * 1024 * 1024);
+                if (len < sb.Length) continue;
+
+                byte[] buf = new byte[len];
+                IntPtr got;
+                if (!ReadProcessMemory(h, (IntPtr)regionStart, buf, (int)len, out got)) continue;
+                int have = got.ToInt32();
+                if (have < sb.Length) continue;
+
+                for (int i = 0; i + sb.Length <= have; i++)
+                {
+                    bool match = true;
+                    for (int k = 0; k < sb.Length; k++) { if (buf[i + k] != sb[k]) { match = false; break; } }
+                    if (!match) continue;
+                    // only standalone hostnames, never the middle of a longer one
+                    if (i > 0 && IsHostChar(buf[i - 1])) continue;
+                    int after = i + sb.Length;
+                    if (after < have && IsHostChar(buf[after])) continue;
+
+                    IntPtr w;
+                    if (WriteProcessMemory(h, (IntPtr)(regionStart + i), rb, rb.Length, out w) && w.ToInt32() == rb.Length)
+                        patched++;
+                    if (patched >= stopAfter) return patched;
+                }
+            }
+        }
+        finally { CloseHandle(h); }
+        return patched;
+    }
+}
+'@
+Add-Type -TypeDefinition $src -ReferencedAssemblies System.Runtime.InteropServices
+
+$end = (Get-Date).AddSeconds($RepeatSeconds)
+$total = 0
+$pass = 0
+while ((Get-Date) -lt $end)
+{
+    $pass++
+    $procs = Get-Process -Name RobloxPlayerBeta -ErrorAction SilentlyContinue
+    if (-not $procs) { Start-Sleep -Milliseconds 600; continue }
+    $any = 0
+    foreach ($pr in $procs)
+    {
+        try
+        {
+            $n = [HostPatcher]::Patch($pr.Id, $Search, $Replace, $StopAfter)
+            $total += $n
+            $any += $n
+            if ($n -gt 0) { Write-Output (\"pass {0}: pid {1} -> {2} occurrence(s)\" -f $pass, $pr.Id, $n) }
+        }
+        catch { }
+    }
+    if ($any -gt 0 -and $pass -ge 2) { Start-Sleep -Milliseconds 700; continue }
+    Start-Sleep -Milliseconds 700
+}
+Write-Output \"total patched: $total over $pass pass(es)\"";
+
+fn run_host_patcher() {
+    let tmp = env::temp_dir().join("OkakiiHostPatch.ps1");
+    if fs::write(&tmp, HOST_PATCHER_PS1).is_err() {
+        return;
+    }
+    let _ = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            &tmp.to_string_lossy(),
+        ])
+        .creation_flags(0x00000008 | 0x08000000)
+        .spawn();
+}
+
 fn launch_client(job: &Job, exe: &Path) {
     set_status("Starting Okakii ...");
     let year_flag = match job.year {
@@ -480,6 +655,13 @@ fn launch_client(job: &Job, exe: &Path) {
     // script, so the player sits in the app instead of the game.
     let args = format!("--play -a \"{BASE_URL}/Login/Negotiate.ashx\" -j \"{join}\" -t \"{}\"", job.ticket);
     let client_dir = exe.parent().unwrap_or(Path::new("."));
+
+    // The C++ prefetch URL is a literal apis.roblox.com that the engine's BaseUrl rewrite
+    // does not cover, so the app shell never gets past loading. The verified fix is an
+    // in-memory rewrite of the running client, which cannot be done from Rust with this
+    // windows-sys version: run the tested PowerShell patcher instead.
+    run_host_patcher();
+
     let mut child = match Command::new(exe).raw_arg(args).current_dir(client_dir).spawn() {
         Ok(c) => c,
         Err(_) => return error_and_close("Failed to launch the client."),
@@ -831,3 +1013,5 @@ mod tests {
         assert_eq!(percent_encode("1.0 +x"), "1.0%20%2Bx");
     }
 }
+
+

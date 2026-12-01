@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "okakii-launcher"
 version = "11.0.0"
 edition = "2021"
@@ -15,6 +15,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
@@ -31,3 +32,4 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
