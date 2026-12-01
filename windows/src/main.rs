@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 16;
+const LAUNCHER_VERSION: i32 = 17;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -643,6 +643,41 @@ fn run_host_patcher() {
         .spawn();
 }
 
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+// The 0.712 app never redeems -t: its web calls only carry what is in its own cookie jar
+// (a DPAPI-protected Netscape cookie list). Without a session there the site cannot tell
+// players apart, so hand the app this player's session the way a browser login would.
+fn seed_2026_cookie_jar(ticket: &str) -> bool {
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+    let expiry = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) + 30 * 86400;
+    let jar = format!("#HttpOnly_.okakii.lol\tTRUE\t/\tFALSE\t{expiry}\t.ROBLOSECURITY\t{ticket}");
+    let input = CRYPT_INTEGER_BLOB { cbData: jar.len() as u32, pbData: jar.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    if unsafe { CryptProtectData(&input, null(), null(), null(), null(), 0, &mut output) } == 0 {
+        return false;
+    }
+    let sealed = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    unsafe { LocalFree(output.pbData as _) };
+    let dir = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Roblox").join("LocalStorage");
+    fs::create_dir_all(&dir).is_ok()
+        && fs::write(
+            dir.join("okakii.lol_RobloxCookies.dat"),
+            format!("{{\"CookiesVersion\":\"1\",\"CookiesData\":\"{}\"}}", base64(&sealed)),
+        )
+        .is_ok()
+}
+
 fn launch_client(job: &Job, exe: &Path) {
     set_status("Starting Okakii ...");
     let year_flag = match job.year {
@@ -667,6 +702,10 @@ fn launch_client(job: &Job, exe: &Path) {
     // in-memory rewrite of the running client, which cannot be done from Rust with this
     // windows-sys version: run the tested PowerShell patcher instead.
     run_host_patcher();
+
+    if job.year == "2026" && !seed_2026_cookie_jar(&job.ticket) {
+        return error_and_close("Could not sign the client in.");
+    }
 
     let mut child = match Command::new(exe).raw_arg(args).current_dir(client_dir).spawn() {
         Ok(c) => c,
@@ -1021,3 +1060,13 @@ mod tests {
 }
 
 
+
+#[cfg(test)]
+mod base64_tests {
+    #[test]
+    fn base64_matches_rfc4648() {
+        for (input, want) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(super::base64(input.as_bytes()), want);
+        }
+    }
+}
