@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 13;
+const LAUNCHER_VERSION: i32 = 14;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -475,7 +475,10 @@ fn launch_client(job: &Job, exe: &Path) {
         _ => String::new(),
     };
     let join = format!("{BASE_URL}/game/PlaceLauncher.ashx?placeid={}&ticket={}{year_flag}", job.place, job.ticket);
-    let args = format!("-a \"{BASE_URL}/Login/Negotiate.ashx\" -j \"{join}\" -t \"{}\"", job.ticket);
+    // --play is what makes the client act on -j. Without it the 2026 shell authenticates,
+    // loads its home screen (the log says APP_READY ... Home) and never fetches the join
+    // script, so the player sits in the app instead of the game.
+    let args = format!("--play -a \"{BASE_URL}/Login/Negotiate.ashx\" -j \"{join}\" -t \"{}\"", job.ticket);
     let client_dir = exe.parent().unwrap_or(Path::new("."));
     let mut child = match Command::new(exe).raw_arg(args).current_dir(client_dir).spawn() {
         Ok(c) => c,
