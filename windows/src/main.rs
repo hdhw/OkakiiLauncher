@@ -25,9 +25,13 @@ use windows_sys::Win32::{
 const SCHEME: &str = "okakiiclient";
 const BASE_URL: &str = "https://www.okakii.lol";
 const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
-const EXE_NAME: &str = "OkakiiPlayerBeta.exe";
+// The 2026 client only runs under its real name: RobloxPlayerBeta.dll is Hyperion and it
+// checks the host process name, so OkakiiPlayerBeta.exe dies before it even writes a log.
+// Both names ship in every client zip, so prefer the real one and fall back to the alias.
+const EXE_NAME: &str = "RobloxPlayerBeta.exe";
+const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 12;
+const LAUNCHER_VERSION: i32 = 13;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -350,9 +354,14 @@ fn version_file(year: &str) -> PathBuf {
 }
 
 fn resolve_client_exe(year: &str) -> PathBuf {
-    let per_user = clients_root().join(year).join(EXE_NAME);
-    let downloads = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").join("Clients").join(year).join(EXE_NAME);
-    if !per_user.exists() && downloads.exists() { downloads } else { per_user }
+    // Either install location, real exe name first then the alias.
+    for root in [clients_root(), PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").join("Clients")] {
+        for name in [EXE_NAME, EXE_ALIAS] {
+            let p = root.join(year).join(name);
+            if p.exists() { return p; }
+        }
+    }
+    clients_root().join(year).join(EXE_NAME)
 }
 
 fn install_client(year: &str, version: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
@@ -674,7 +683,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         // Like the classic bootstrapper: once installed, the window closes itself when a game starts.
         WM_TIMER if wp == TIMER_POLL => {
-            if !pids(EXE_NAME).is_empty() {
+            if !pids(EXE_NAME).is_empty() || !pids(EXE_ALIAS).is_empty() {
                 DestroyWindow(h);
             }
             return 0;
