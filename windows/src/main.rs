@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 18;
+const LAUNCHER_VERSION: i32 = 19;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -732,6 +732,21 @@ fn json_field<'a>(body: &'a str, key: &str) -> Option<&'a str> {
 // The 0.712 Lua app keeps its own idea of who is signed in (UserId/Username in its app storage).
 // When that says signed out it sits on its Sign In screen and never acts on the --deeplink, even
 // though the native side is signed in through the cookie jar: write this player in as well.
+// A fresh 0.712 install runs its first launch on built-in flags (the server's set only applies once
+// cached), and those send no asset requests: nothing loads. The same flags as a local override fix it.
+fn seed_2026_client_settings(client_dir: &Path) {
+    let dir = client_dir.join("ClientSettings");
+    let _ = fs::create_dir_all(&dir);
+    let tmp = dir.join("ClientAppSettings.json.tmp");
+    if download(&format!("{BASE_URL}/okakii-launcher/2026/ClientAppSettings.json"), &tmp, false).is_ok()
+        && fs::metadata(&tmp).map(|m| m.len() > 2).unwrap_or(false)
+    {
+        let _ = fs::rename(&tmp, dir.join("ClientAppSettings.json"));
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 fn seed_2026_app_storage(ticket: &str) {
     let Some(body) = ureq::get(&format!("{BASE_URL}/apisite/users/v1/users/authenticated"))
         .set("Cookie", &format!(".ROBLOSECURITY={ticket}"))
@@ -790,6 +805,7 @@ fn launch_client(job: &Job, exe: &Path) {
     }
     if job.year == "2026" {
         seed_2026_app_storage(&job.ticket);
+        seed_2026_client_settings(client_dir);
     }
 
     let mut child = match Command::new(exe).raw_arg(args).current_dir(client_dir).spawn() {
