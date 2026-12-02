@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 17;
+const LAUNCHER_VERSION: i32 = 18;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -678,6 +678,88 @@ fn seed_2026_cookie_jar(ticket: &str) -> bool {
         .is_ok()
 }
 
+/// The raw (still escaped) text of each "key":"value" pair in a flat JSON object of strings.
+fn flat_json_pairs(s: &str) -> Vec<(String, String)> {
+    fn string_at(b: &[u8], mut i: usize) -> Option<(String, usize)> {
+        if b.get(i) != Some(&b'"') {
+            return None;
+        }
+        i += 1;
+        let start = i;
+        while i < b.len() && b[i] != b'"' {
+            i += if b[i] == b'\\' { 2 } else { 1 };
+        }
+        (i < b.len()).then(|| (String::from_utf8_lossy(&b[start..i]).into_owned(), i + 1))
+    }
+    let b = s.as_bytes();
+    let skip_ws = |mut i: usize| { while i < b.len() && (b[i] as char).is_whitespace() { i += 1; } i };
+    let mut out = Vec::new();
+    let mut i = skip_ws(0);
+    if b.get(i) != Some(&b'{') {
+        return out;
+    }
+    i += 1;
+    loop {
+        i = skip_ws(i);
+        let Some((k, n)) = string_at(b, i) else { break };
+        i = skip_ws(n);
+        if b.get(i) != Some(&b':') {
+            break;
+        }
+        i = skip_ws(i + 1);
+        let Some((v, n)) = string_at(b, i) else { break };
+        out.push((k, v));
+        i = skip_ws(n);
+        if b.get(i) == Some(&b',') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn json_field<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let at = body.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = body[at..].trim_start();
+    if let Some(r) = rest.strip_prefix('"') {
+        r.find('"').map(|e| &r[..e])
+    } else {
+        Some(&rest[..rest.find([',', '}']).unwrap_or(rest.len())])
+    }
+}
+
+// The 0.712 Lua app keeps its own idea of who is signed in (UserId/Username in its app storage).
+// When that says signed out it sits on its Sign In screen and never acts on the --deeplink, even
+// though the native side is signed in through the cookie jar: write this player in as well.
+fn seed_2026_app_storage(ticket: &str) {
+    let Some(body) = ureq::get(&format!("{BASE_URL}/apisite/users/v1/users/authenticated"))
+        .set("Cookie", &format!(".ROBLOSECURITY={ticket}"))
+        .timeout(Duration::from_secs(8))
+        .call()
+        .ok()
+        .and_then(|r| r.into_string().ok())
+    else {
+        return;
+    };
+    let (Some(id), Some(name)) = (json_field(&body, "id"), json_field(&body, "name")) else { return };
+    if id.parse::<u64>().is_err() {
+        return;
+    }
+    let display = json_field(&body, "displayName").unwrap_or(name);
+    let path = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
+        .join("Roblox").join("LocalStorage").join("okakii.lol_appStorage.json");
+    let mut pairs = flat_json_pairs(&fs::read_to_string(&path).unwrap_or_default());
+    for (k, v) in [("UserId", id), ("Username", name), ("DisplayName", display)] {
+        match pairs.iter_mut().find(|(pk, _)| pk == k) {
+            Some(p) => p.1 = v.to_string(),
+            None => pairs.push((k.to_string(), v.to_string())),
+        }
+    }
+    let json = format!("{{{}}}", pairs.iter().map(|(k, v)| format!("\"{k}\":\"{v}\"")).collect::<Vec<_>>().join(","));
+    let _ = fs::write(&path, json);
+}
+
 fn launch_client(job: &Job, exe: &Path) {
     set_status("Starting Okakii ...");
     let year_flag = match job.year {
@@ -705,6 +787,9 @@ fn launch_client(job: &Job, exe: &Path) {
 
     if job.year == "2026" && !seed_2026_cookie_jar(&job.ticket) {
         return error_and_close("Could not sign the client in.");
+    }
+    if job.year == "2026" {
+        seed_2026_app_storage(&job.ticket);
     }
 
     let mut child = match Command::new(exe).raw_arg(args).current_dir(client_dir).spawn() {
@@ -1035,6 +1120,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_storage_pairs_round_trip() {
+        let p = flat_json_pairs(r#"{"UserId":"-1", "Stats":"{\"a\":1}","Username":""}"#);
+        assert_eq!(p, vec![("UserId".into(), "-1".into()), ("Stats".into(), r#"{\"a\":1}"#.into()), ("Username".into(), "".into())]);
+        assert!(flat_json_pairs("").is_empty());
+        let body = r#"{"id":29,"name":"maplefrost_08","displayName":"maple"}"#;
+        assert_eq!((json_field(body, "id"), json_field(body, "name"), json_field(body, "displayName")), (Some("29"), Some("maplefrost_08"), Some("maple")));
+    }
 
     #[test]
     fn parses_play_link() {
