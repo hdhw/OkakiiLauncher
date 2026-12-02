@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 19;
+const LAUNCHER_VERSION: i32 = 20;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -765,7 +765,9 @@ fn seed_2026_app_storage(ticket: &str) {
     let path = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
         .join("Roblox").join("LocalStorage").join("okakii.lol_appStorage.json");
     let mut pairs = flat_json_pairs(&fs::read_to_string(&path).unwrap_or_default());
-    for (k, v) in [("UserId", id), ("Username", name), ("DisplayName", display)] {
+    // The app's account picker would offer (and fall back to) whoever was signed in before.
+    pairs.retain(|(k, _)| k != "PreviousAccountsList");
+    for (k, v) in [("UserId", id), ("Username", name), ("DisplayName", display), ("CredentialValue", name)] {
         match pairs.iter_mut().find(|(pk, _)| pk == k) {
             Some(p) => p.1 = v.to_string(),
             None => pairs.push((k.to_string(), v.to_string())),
@@ -773,6 +775,29 @@ fn seed_2026_app_storage(ticket: &str) {
     }
     let json = format!("{{{}}}", pairs.iter().map(|(k, v)| format!("\"{k}\":\"{v}\"")).collect::<Vec<_>>().join(","));
     let _ = fs::write(&path, json);
+}
+
+// A 0.712 app still running (it can sit in the tray) takes over the new launch with its old
+// sign-in and writes that sign-in back over ours when it exits. Only this client's own exe is closed.
+fn close_running_client(exe: &Path) {
+    let want = exe.to_string_lossy().to_lowercase();
+    for pid in pids(EXE_NAME) {
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                continue;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0
+                && String::from_utf16_lossy(&buf[..len as usize]).to_lowercase() == want
+            {
+                TerminateProcess(h, 1);
+                WaitForSingleObject(h, 3000);
+            }
+            CloseHandle(h);
+        }
+    }
 }
 
 fn launch_client(job: &Job, exe: &Path) {
@@ -800,6 +825,9 @@ fn launch_client(job: &Job, exe: &Path) {
     // windows-sys version: run the tested PowerShell patcher instead.
     run_host_patcher();
 
+    if job.year == "2026" {
+        close_running_client(exe);
+    }
     if job.year == "2026" && !seed_2026_cookie_jar(&job.ticket) {
         return error_and_close("Could not sign the client in.");
     }
