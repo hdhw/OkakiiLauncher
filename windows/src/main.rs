@@ -31,7 +31,7 @@ const DOWNLOAD_BASE: &str = "https://okakii.lol/download";
 const EXE_NAME: &str = "RobloxPlayerBeta.exe";
 const EXE_ALIAS: &str = "OkakiiPlayerBeta.exe";
 // Bump together with OkakiiLauncher.version on the site whenever a new launcher ships.
-const LAUNCHER_VERSION: i32 = 20;
+const LAUNCHER_VERSION: i32 = 21;
 const UPDATED_FLAG: &str = "--updated";
 // Bump when the site starts serving fixed versions of assets players may already have cached.
 const ASSET_CACHE_EPOCH: &str = "1";
@@ -580,8 +580,9 @@ public class HostPatcher
                     bool match = true;
                     for (int k = 0; k < sb.Length; k++) { if (buf[i + k] != sb[k]) { match = false; break; } }
                     if (!match) continue;
-                    // only standalone hostnames, never the middle of a longer one
-                    if (i > 0 && IsHostChar(buf[i - 1])) continue;
+                    // whole host labels only: apis.roblox.com and the engine's .roblox.com trust suffix
+                    // count (both start after a dot), xroblox.com never does
+                    if (i > 0 && IsHostChar(buf[i - 1]) && buf[i - 1] != '.') continue;
                     int after = i + sb.Length;
                     if (after < have && IsHostChar(buf[after])) continue;
 
